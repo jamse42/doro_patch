@@ -28,6 +28,72 @@ jobs:
       - checkout
 
       - run:
+          name: Preflight - check upstream release
+          no_output_timeout: 10m
+          command: |
+            $ErrorActionPreference = "Stop"
+
+            if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+              throw "GH_TOKEN is missing. Set it in CircleCI Project Settings -> Environment Variables."
+            }
+
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+            $targetRepo = $env:TARGET_REPOSITORY
+            if ([string]::IsNullOrWhiteSpace($targetRepo)) {
+              $targetRepo = "$env:CIRCLE_PROJECT_USERNAME/$env:CIRCLE_PROJECT_REPONAME"
+            }
+
+            $headers = @{
+              Authorization = "Bearer $env:GH_TOKEN"
+              Accept        = "application/vnd.github+json"
+              "User-Agent"  = "circleci-mdapatch"
+            }
+
+            # Resolve the upstream tag (explicit pipeline parameter wins, otherwise latest release)
+            $upstreamTag = $env:INPUT_UPSTREAM_TAG
+            if ([string]::IsNullOrWhiteSpace($upstreamTag)) {
+              $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:UPSTREAM_REPOSITORY/releases/latest" -Headers $headers -Method Get
+              $upstreamTag = $latest.tag_name
+            }
+            if ([string]::IsNullOrWhiteSpace($upstreamTag)) {
+              throw "Failed to resolve latest upstream release."
+            }
+
+            $customTag = "$upstreamTag-patched"
+
+            Write-Host "Upstream tag: $upstreamTag"
+            Write-Host "Custom tag: $customTag"
+            Write-Host "Target repo: $targetRepo"
+
+            # Hand the resolved tags over to the build step (same VM, survives across steps)
+            New-Item ci-state -ItemType Directory -Force | Out-Null
+            Set-Content ci-state/upstream_tag.txt $upstreamTag -NoNewline
+            Set-Content ci-state/custom_tag.txt $customTag -NoNewline
+
+            $releaseExists = $false
+            try {
+              Invoke-RestMethod -Uri "https://api.github.com/repos/$targetRepo/releases/tags/$customTag" -Headers $headers -Method Get | Out-Null
+              $releaseExists = $true
+            } catch {
+              $statusCode = $null
+              if ($_.Exception.Response) {
+                $statusCode = [int]$_.Exception.Response.StatusCode
+              }
+
+              if ($statusCode -eq 404) {
+                Write-Host "Release $customTag does not exist yet. Continuing with build."
+              } else {
+                throw "Failed to check existing release ${customTag} in ${targetRepo}: $($_.Exception.Message)"
+              }
+            }
+
+            if ($releaseExists -and $env:FORCE_REBUILD -ne "true") {
+              Write-Host "Release $customTag already exists. Skipping build before installing build tools."
+              circleci-agent step halt
+            }
+
+      - run:
           name: Install build tools
           no_output_timeout: 30m
           command: |
@@ -97,7 +163,14 @@ jobs:
               $targetRepo = "$env:CIRCLE_PROJECT_USERNAME/$env:CIRCLE_PROJECT_REPONAME"
             }
 
-            $upstreamTag = $env:INPUT_UPSTREAM_TAG
+            # Reuse the tag resolved by the preflight step; fall back to env/gh when run standalone
+            $upstreamTag = ""
+            if (Test-Path "ci-state/upstream_tag.txt") {
+              $upstreamTag = (Get-Content "ci-state/upstream_tag.txt" -Raw).Trim()
+            }
+            if ([string]::IsNullOrWhiteSpace($upstreamTag)) {
+              $upstreamTag = $env:INPUT_UPSTREAM_TAG
+            }
             if ([string]::IsNullOrWhiteSpace($upstreamTag)) {
               $upstreamTag = (& gh release view --repo $env:UPSTREAM_REPOSITORY --json tagName --jq .tagName).Trim()
               if ($LASTEXITCODE -ne 0) {
