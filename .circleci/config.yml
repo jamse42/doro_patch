@@ -24,6 +24,9 @@ jobs:
       INPUT_UPSTREAM_TAG: "<< pipeline.parameters.upstream_tag >>"
       FORCE_REBUILD: "<< pipeline.parameters.force_rebuild >>"
       PUBLISH_RELEASE: "<< pipeline.parameters.publish_release >>"
+      # Upstream renders its logo from SVG (v1.14+); keep the same theme/mode as upstream install.yml
+      MDA_LOGO_THEME: "auto"
+      MDA_LOGO_MODE: "release"
     steps:
       - checkout
 
@@ -99,7 +102,7 @@ jobs:
           command: |
             $ErrorActionPreference = "Stop"
 
-            choco install gh golang python imagemagick 7zip -y --no-progress
+            choco install gh golang python 7zip -y --no-progress
 
             $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
             $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -114,7 +117,6 @@ jobs:
             go version
             python --version
             uv --version
-            magick -version
 
       - run:
           name: Build and publish patched release
@@ -281,7 +283,8 @@ jobs:
               Copy-Item $_.FullName install -Recurse -Force
             }
 
-            Exec magick assets/logo.png -define icon:auto-resize=256,128,64,48,32,24,16 MDA.ico
+            # assets/logo.png no longer exists upstream: the ICO is rendered from assets/logo.svg
+            Exec uv run --frozen --only-group install python tools/render_logo.py --ico MDA.ico
             Copy-Item MDA.ico install/logo.ico -Force
 
             Invoke-WebRequest -Uri "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe" -OutFile rcedit.exe
